@@ -1,20 +1,21 @@
 # Copyright (c) Microsoft. All rights reserved.
 
-"""E2E test for the in-container profile snapshot used by ``update``.
+"""E2E test for the stored profile copy used by ``update``.
 
 Writes a minimal profile to a tempdir, launches a DTU from it, *moves* the
 profile file off the host filesystem (to a location no longer in the profile
 search paths), then runs ``amplifier-digital-twin update``. The update must
-succeed because the container carries its own snapshot at ``/opt/dtu/profile.yaml``
--- the host file is no longer needed.
+succeed because launch stored a copy of the profile in the instance config key
+``user.dtu.profile-yaml`` -- the host file is no longer needed.
 
 Prerequisites: Incus only. No Docker, Gitea, or API keys.
 
 Run with:
-    uv run pytest tests/test_e2e_update_profile_snapshot.py --run-e2e -v -s
+    uv run pytest tests/e2e/features/test_update_profile_snapshot.py --run-e2e -v -s
 """
 
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -36,6 +37,17 @@ update:
 """
 
 
+def _stored_profile(env_id: str) -> str:
+    result = subprocess.run(
+        ["incus", "config", "get", env_id, "user.dtu.profile-yaml"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
 @pytest.fixture
 def profile_file(tmp_path_factory):
     """Write a minimal profile file for this test."""
@@ -48,8 +60,8 @@ def profile_file(tmp_path_factory):
 @pytest.mark.e2e
 def test_update_survives_host_profile_move(profile_file, tmp_path_factory):
     """``update`` must succeed even when the original on-host profile file is
-    moved out from under it. The container snapshot at /opt/dtu/profile.yaml
-    is authoritative.
+    moved out from under it. The profile copy stored at launch is
+    authoritative.
     """
     # -- Phase 1: launch from the host-side profile file --
     print(f"[E2E-update-snapshot] Launching from {profile_file}...", file=sys.stderr)
@@ -58,21 +70,10 @@ def test_update_survives_host_profile_move(profile_file, tmp_path_factory):
     register_dtu_instance(env_id)
 
     try:
-        # -- Phase 2: verify the snapshot made it into the container --
-        snapshot_data, _ = run_cli_json(
-            "exec",
-            env_id,
-            "--",
-            "cat",
-            "/opt/dtu/profile.yaml",
-            timeout=30,
-        )
-        assert snapshot_data["exit_code"] == 0, (
-            "Expected /opt/dtu/profile.yaml to exist inside the container "
-            f"(stderr: {snapshot_data['stderr']})"
-        )
-        assert "name: update-snapshot-test" in snapshot_data["stdout"]
-        assert 'echo "update-marker"' in snapshot_data["stdout"]
+        # -- Phase 2: verify launch stored the profile copy --
+        stored = _stored_profile(env_id)
+        assert "name: update-snapshot-test" in stored
+        assert 'echo "update-marker"' in stored
 
         # -- Phase 3: move the host profile out of the search paths --
         quarantine = tmp_path_factory.mktemp("dtu-profile-quarantine")
@@ -89,7 +90,7 @@ def test_update_survives_host_profile_move(profile_file, tmp_path_factory):
         )
         assert "Profile not found" in launch_fail.stderr
 
-        # -- Phase 4: update must still succeed via the container snapshot --
+        # -- Phase 4: update must still succeed via the stored profile copy --
         print(
             "[E2E-update-snapshot] Running update after moving host profile...",
             file=sys.stderr,
@@ -111,7 +112,7 @@ def test_update_survives_host_profile_move(profile_file, tmp_path_factory):
 def test_update_uses_snapshot_not_host_edits(profile_file):
     """Editing the host profile after launch does NOT affect update.
 
-    This documents the snapshot semantics: the container owns its own profile.
+    This documents the stored-copy semantics: update uses the launch profile.
     If/when a ``--refresh-profile`` flag is added, that path can opt back in
     to re-reading the host file.
     """
@@ -126,21 +127,13 @@ def test_update_uses_snapshot_not_host_edits(profile_file):
             MINIMAL_PROFILE.replace('echo "update-marker"', 'echo "host-edited-marker"')
         )
 
-        # Run update; it should use the original snapshot, not the edited file.
+        # Run update; it should use the stored copy, not the edited file.
         update_data, _ = run_cli_json("update", env_id, timeout=120)
         assert update_data["status"] == "updated", update_data
 
-        # Confirm by reading the snapshot back -- still has the original marker.
-        snapshot_data, _ = run_cli_json(
-            "exec",
-            env_id,
-            "--",
-            "cat",
-            "/opt/dtu/profile.yaml",
-            timeout=30,
-        )
-        assert snapshot_data["exit_code"] == 0
-        assert 'echo "update-marker"' in snapshot_data["stdout"]
-        assert "host-edited-marker" not in snapshot_data["stdout"]
+        # Confirm by reading the stored copy -- still has the original marker.
+        stored = _stored_profile(env_id)
+        assert 'echo "update-marker"' in stored
+        assert "host-edited-marker" not in stored
     finally:
         run_cli("destroy", env_id, timeout=60)

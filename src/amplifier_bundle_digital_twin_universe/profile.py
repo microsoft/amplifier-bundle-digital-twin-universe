@@ -687,14 +687,14 @@ def load_profile_from_content(
     """Load a profile from raw YAML *yaml_text* with variable substitution.
 
     Used when the profile content is sourced from somewhere other than the
-    host filesystem (for example, a snapshot stored inside a DTU container
-    at ``/opt/dtu/profile.yaml``).  When *path* is omitted a synthetic
-    placeholder is recorded on the returned :class:`Profile` -- callers
-    should not rely on it pointing to a file that exists.
+    host filesystem (for example, the launch-time copy stored in the DTU's
+    ``user.dtu.profile-yaml`` instance config key).  When *path* is omitted a
+    synthetic placeholder is recorded on the returned :class:`Profile` --
+    callers should not rely on it pointing to a file that exists.
 
-    See :func:`load_profile` for the meaning of *validate*. Snapshot replay
-    callers should pass ``validate=False`` since validation already ran at
-    original launch time.
+    See :func:`load_profile` for the meaning of *validate*. Callers re-parsing
+    a stored launch profile should pass ``validate=False`` since validation
+    already ran at original launch time.
     """
     effective_path = path if path is not None else Path("<in-memory>")
     return _load_profile_from_text(

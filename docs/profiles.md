@@ -129,6 +129,10 @@ in-container traffic to localhost goes direct instead of through mitmproxy. A
 profile can override this by forwarding the host's own `no_proxy` via
 `passthrough`.
 
+The proxy verifies upstream TLS certificates for every request it forwards over
+HTTPS, so an `https://` rewrite target must present a publicly trusted
+certificate. Use an `http://` target for local services such as Gitea.
+
 Shape:
 
 ```yaml
@@ -567,7 +571,7 @@ amplifier-digital-twin update dtu-a1b2c3d4 --var ...          # pull + reinstall
 amplifier-digital-twin destroy dtu-a1b2c3d4                   # done
 ```
 
-`update` reads the profile from a snapshot stored in the container, so pass the same `--var` values used at launch for any `${VAR}` references in the `update` or `pypi_overrides` sections.
+`update` reads the copy of the profile that launch stored in the instance config, so pass the same `--var` values used at launch for any `${VAR}` references in the `update` or `pypi_overrides` sections.
 
 
 ## `readiness`

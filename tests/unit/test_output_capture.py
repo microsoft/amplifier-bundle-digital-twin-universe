@@ -206,23 +206,6 @@ def test_gateway_capture_fault_is_not_retried(monkeypatch):
         assert len(calls) == 1 and not sleep.called
 
 
-def test_snapshot_capture_fault_is_not_absence_or_fallback(monkeypatch):
-    # Real file_pull enters its exec-based directory probe. No transfer or
-    # profile fallback is reached if that probe's output cannot be captured.
-    fallback = MagicMock(side_effect=AssertionError("must not select host profile"))
-    monkeypatch.setattr(incus, "check_incus", lambda: None)
-    monkeypatch.setattr(engine, "load_profile", fallback)
-    monkeypatch.setattr(incus, "container_exists", lambda name: True)
-    monkeypatch.setattr(incus, "get_instance_state", lambda name: "Running")
-    monkeypatch.setattr(engine, "_wait_for_gateway", lambda name: "10.1.0.1")
-    monkeypatch.setattr(incus, "get_config", lambda *a: "old-profile")
-    with spools(monkeypatch, error=UnicodeError("PRIVATE"), code=1) as (calls, _):
-        with pytest.raises((UnicodeError, incus.IncusError)) as raised:
-            engine.update("candidate", {})
-        assert type(raised.value).__name__ == "OutputCaptureError"
-        assert len(calls) == 1 and not fallback.called
-
-
 def test_gateway_missing_route_still_retries(monkeypatch):
     gateway = MagicMock(side_effect=[incus.IncusError("not ready"), "10.1.0.1"])
     sleep = MagicMock()
@@ -231,8 +214,3 @@ def test_gateway_missing_route_still_retries(monkeypatch):
     assert engine._wait_for_gateway("candidate") == "10.1.0.1"
     assert gateway.call_count == 2
     sleep.assert_called_once_with(1)
-
-
-def test_missing_snapshot_remains_eligible_for_fallback(monkeypatch):
-    monkeypatch.setattr(incus, "file_pull", MagicMock(side_effect=incus.IncusError("absent")))
-    assert engine._read_profile_snapshot("candidate") is None
