@@ -42,10 +42,11 @@ from amplifier_bundle_digital_twin_universe.profile import (
     load_profile_from_content,
 )
 
-# Path inside each DTU container where the resolved profile snapshot is stored
-# at launch time.  ``update`` reads from this path so it does not depend on
-# the original on-host profile file still being present.
-_PROFILE_SNAPSHOT_PATH = "/opt/dtu/profile.yaml"
+# Instance config key holding the raw launch-time profile YAML.  ``update``
+# reads it from here so it does not depend on the original on-host profile
+# file still being present.  Instance config cannot be changed from inside the
+# instance, so the host keeps its own copy of the launch profile.
+_PROFILE_CONFIG_KEY = "user.dtu.profile-yaml"
 
 # Port used by the local pypiserver inside the container.
 _PYPI_SERVER_PORT = 8081
@@ -460,7 +461,7 @@ def _setup_proxy(
     _exec_checked(
         container_name,
         "nohup mitmdump -s /opt/dtu/rewrite_addon.py -p 8080 "
-        "--set ssl_insecure=true --set upstream_cert=false "
+        "--set upstream_cert=false "
         f"--allow-hosts '{allow_hosts_re}' "
         "> /var/log/mitmdump.log 2>&1 &",
     )
@@ -1339,10 +1340,11 @@ def launch(
     limits = admission.policy(max_running, max_instances, min_free_bytes)
     ctx = admission.context()
     _reconcile_creations(ctx)
+    profile_yaml = host_profile.path.read_text()
     intent_digest = hashlib.sha256(
         json.dumps(
             {
-                "profile": host_profile.path.read_text(),
+                "profile": profile_yaml,
                 "variables": variables,
                 "name": container_name,
                 "hostname": hostname,
@@ -1504,17 +1506,9 @@ def launch(
         incus.set_config(container_name, "user.dtu.profile", host_profile.name)
         incus.set_config(container_name, "user.dtu.created-at", now)
 
-        # Push a snapshot of the resolved profile source into the container so
-        # `update` can re-read it without depending on the host filesystem
-        # still having the original file at the same location.  We push the
-        # raw pre-substitution YAML so `--var` values supplied at update time
-        # are re-applied freshly (matching launch-time semantics).
-        incus.file_push(
-            container_name,
-            [str(host_profile.path)],
-            _PROFILE_SNAPSHOT_PATH,
-            create_dirs=True,
-        )
+        # Store the raw pre-substitution YAML so `--var` values supplied at
+        # update time are re-applied freshly (matching launch-time semantics).
+        incus.set_config(container_name, _PROFILE_CONFIG_KEY, profile_yaml)
 
         # Detect host gateway IP (retries until networking is up).
         host_ip = "127.0.0.1" if offline else _wait_for_gateway(container_name)
@@ -1782,29 +1776,6 @@ def launch(
     return result
 
 
-def _read_profile_snapshot(container_id: str) -> str | None:
-    """Return the raw YAML text stored at launch time, or None if absent.
-
-    Containers launched before the snapshot feature landed will not have the
-    file at ``/opt/dtu/profile.yaml``; callers should fall back to
-    re-resolving the profile from host search paths in that case.
-    """
-    tmp_path: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile("w+", suffix=".yaml", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            incus.file_pull(container_id, [_PROFILE_SNAPSHOT_PATH], tmp_path)
-        except incus.OutputCaptureError:
-            raise
-        except IncusError:
-            return None
-        return Path(tmp_path).read_text()
-    finally:
-        if tmp_path is not None:
-            Path(tmp_path).unlink(missing_ok=True)
-
-
 def update(
     container_id: str,
     variables: dict[str, str],
@@ -1817,10 +1788,9 @@ def update(
     If the profile defines readiness checks they are re-run unless
     *skip_readiness* is True.
 
-    The profile is read from a snapshot stored inside the container at
-    ``/opt/dtu/profile.yaml`` (written at launch time).  For containers
-    launched before this snapshot feature existed, falls back to resolving
-    the profile by name from host-side search paths.
+    The profile is read from the copy stored in the instance config key
+    ``user.dtu.profile-yaml`` at launch time.  When no stored copy exists,
+    falls back to resolving the profile by name from host-side search paths.
     """
     incus.check_incus()
 
@@ -1837,35 +1807,34 @@ def update(
     host_ip = _wait_for_gateway(container_id)
     rewritten_vars = _rewrite_localhost(variables, host_ip)
 
-    # Prefer the in-container snapshot written at launch time.  Fall back to
-    # re-resolving by name from host search paths for pre-upgrade containers.
-    snapshot_yaml = _read_profile_snapshot(container_id)
-    if snapshot_yaml is not None:
+    # Prefer the profile copy stored at launch time.  Fall back to
+    # re-resolving by name from host search paths when there is none.
+    stored_yaml = incus.get_config(container_id, _PROFILE_CONFIG_KEY)
+    if stored_yaml:
         profile_name = (
-            incus.get_config(container_id, "user.dtu.profile") or "<snapshot>"
+            incus.get_config(container_id, "user.dtu.profile") or "<stored>"
         )
         # validate=False: this is a re-parse during update/destroy of an
         # already-launched DTU. Validation ran at original launch; re-running
         # it here would produce duplicate warnings and would also fail loudly
         # if a future bundle release tightens the schema beyond what the
-        # snapshot was authored against.
+        # stored profile was authored against.
         profile = load_profile_from_content(
-            snapshot_yaml, rewritten_vars, validate=False
+            stored_yaml, rewritten_vars, validate=False
         )
     else:
         profile_name = incus.get_config(container_id, "user.dtu.profile")
         if not profile_name:
             raise RuntimeError(
-                f"Environment {container_id} has no stored profile name or snapshot"
+                f"Environment {container_id} has no stored profile name or profile copy"
             )
         print(
-            "Warning: container has no embedded profile snapshot at "
-            f"{_PROFILE_SNAPSHOT_PATH}; falling back to host-side resolution "
-            f"of profile {profile_name!r}. This container was likely launched "
-            "before the snapshot feature was added.",
+            "Warning: environment has no stored profile copy in "
+            f"{_PROFILE_CONFIG_KEY}; falling back to host-side resolution "
+            f"of profile {profile_name!r}.",
             file=sys.stderr,
         )
-        # validate=False: same justification as the snapshot path above --
+        # validate=False: same justification as the stored-copy path above --
         # this is a re-parse for an already-launched DTU.
         profile = load_profile(profile_name, rewritten_vars, validate=False)
 

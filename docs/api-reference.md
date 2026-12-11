@@ -589,27 +589,28 @@ Optional fields:
 Requires the profile to define an `update` section. See
 [profiles.md](profiles.md#update) for the schema.
 
-#### Profile snapshot
+#### Stored profile copy
 
-`update` reads the profile from a snapshot written inside the container at
-launch time (`/opt/dtu/profile.yaml`), not from the host filesystem. This
-means:
+At launch time the host stores a copy of the profile in the instance config
+key `user.dtu.profile-yaml`, and `update` reads the profile from there, not
+from the host profile file or from any file inside the environment. Instance
+config cannot be changed from inside the environment. This means:
 
 - `update` succeeds even if the original host profile file has been moved,
   renamed, or deleted since launch.
 - Edits made to the host profile after launch are **not** picked up on
-  update. The container owns its own profile.
-- The snapshot is the raw pre-substitution YAML; `--var` values supplied to
+  update. The environment keeps the profile it was launched with.
+- The stored copy is the raw pre-substitution YAML; `--var` values supplied to
   `update` are applied freshly at update time.
 
-To inspect the snapshot:
+To inspect the stored copy:
 
 ```bash
-amplifier-digital-twin exec <id> -- cat /opt/dtu/profile.yaml
+incus config get <id> user.dtu.profile-yaml
 ```
 
-Containers launched before this snapshot feature existed fall back to
-host-side profile resolution by name and print a warning to stderr.
+Environments without a stored copy fall back to host-side profile resolution
+by name and print a warning to stderr.
 
 
 ### `status`
